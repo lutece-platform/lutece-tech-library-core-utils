@@ -13,6 +13,9 @@ public final class AppPathUtil
 
     public static final String SESSION_BASE_URL = "base_url";
     private static final int PORT_NUMBER_HTTP = 80;
+    private static final int PORT_NUMBER_HTTPS = 443;
+    private static final String SCHEME_HTTP = "http";
+    private static final String SCHEME_HTTPS = "https";
     private static final String PROPERTY_BASE_URL = "lutece.base.url";
     private static final String PROPERTY_VIRTUAL_HOST_KEY_PARAMETER = "virtualHostKey.parameterName";
     private static final String PROPERTY_VIRTUAL_HOST = "virtualHost.";
@@ -73,7 +76,11 @@ public final class AppPathUtil
 
             int nPort = request.getServerPort( );
 
-            if ( nPort != PORT_NUMBER_HTTP )
+            // the default port of the scheme is not written, as lutece-core does (AppPathService): both must give the same base url
+            boolean bDefaultPort = ( nPort == PORT_NUMBER_HTTP && SCHEME_HTTP.equalsIgnoreCase( request.getScheme( ) ) )
+                    || ( nPort == PORT_NUMBER_HTTPS && SCHEME_HTTPS.equalsIgnoreCase( request.getScheme( ) ) );
+
+            if ( !bDefaultPort )
             {
                 strBase += ( DOUBLE_POINTS + nPort );
             }
