@@ -33,10 +33,13 @@
  */
 package fr.paris.lutece.util.http;
 
+import java.io.UnsupportedEncodingException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URLDecoder;
 import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Enumeration;
@@ -87,6 +90,9 @@ public final class SecurityUtil
     private static final char CHAR_BACKSLASH = '\\';
     private static final char CHAR_COLON = ':';
     private static final String URL_FIRST_SEGMENT_DELIMITERS = "/?#";
+    private static final String URL_PATH_END_DELIMITERS = "?#";
+    private static final char CHAR_PERCENT = '%';
+    private static final int MAX_URL_DECODING_PASSES = 3;
     private static final String SCHEME_HTTP = "http";
     private static final String SCHEME_HTTPS = "https";
     private static final int PORT_HTTP = 80;
@@ -489,11 +495,14 @@ public final class SecurityUtil
      * <ul>
      * <li>a blank URL is accepted (it is not a valid redirect URL, but it is not unsafe);</li>
      * <li>a URL starting with a white space, or containing anywhere a control character (below 0x20, 0x7F to 0x9F) or a backslash is refused: browsers
-     * remove tabs and new lines and read <code>\</code> as <code>/</code>. Percent-encoded sequences are not decoded: they are harmless in a URL the browser
-     * resolves on the same host;</li>
+     * remove tabs and new lines and read <code>\</code> as <code>/</code>;</li>
      * <li>a relative URL (no <code>:</code> before the first <code>/</code>, <code>?</code> or <code>#</code>, and not starting with <code>//</code>) is
      * accepted: <code>Portal.jsp?page=x</code>, <code>jsp/admin/AdminMenu.jsp</code>, <code>/myapp/jsp/site/Portal.jsp</code>, <code>../x</code>,
-     * <code>?page=x</code>, <code>#anchor</code>, <code>?time=12:30</code>;</li>
+     * <code>?page=x</code>, <code>#anchor</code>, <code>?time=12:30</code>. A URL is never accepted because of its decoded value; as a defense in depth for
+     * the callers that percent-decode the URL after this check, a relative URL is also refused if its path (before <code>?</code> and <code>#</code>),
+     * percent-decoded until it is stable (at most 3 passes), starts with <code>//</code> or a white space, contains a backslash or a control character, or
+     * has a scheme (e.g. <code>%2F%2Fevil.com</code>, <code>%5C%2F%5C%2Fevil.com</code>, <code>%252F%252Fevil.com</code>,
+     * <code>HtTpS%3A%2F%2Fevil.com</code>), or if it has an invalid percent sequence;</li>
      * <li>any other URL must be parsed by {@link java.net.URI} (a parsing error refuses it) as an <code>http</code> or <code>https</code> URL without user
      * information, with a host. It is accepted if its scheme and host (case-insensitive) and its port (the default port of the scheme when absent) are those
      * of the base URL of the application and its normalized path is under the context path, or if its components (scheme, host, port and path, without the
@@ -528,7 +537,7 @@ public final class SecurityUtil
         {
             if ( isRelativeRedirectUrl( strUrl ) )
             {
-                if ( !isRedirectUrlBlockedByConfiguration( strUrl ) )
+                if ( !isDecodedPathUnsafe( strUrl ) && !isRedirectUrlBlockedByConfiguration( strUrl ) )
                 {
                     return true;
                 }
@@ -546,9 +555,61 @@ public final class SecurityUtil
         }
 
         // the Url does not match the allowed patterns
-        _log.warn( "SECURITY WARNING : OPEN_REDIRECT DETECTED : {}", ( ) -> dumpRequest( request ) );
+        _log.warn( "SECURITY WARNING : OPEN_REDIRECT DETECTED : {} {}", ( ) -> logForgingProtect( strUrl ), ( ) -> dumpRequest( request ) );
 
         return false;
+    }
+
+    /**
+     * Defense in depth for the callers that percent-decode the URL after the check: percent-decodes the path of a relative URL (before the first '?' or
+     * '#'; a URL nested in the query string, as <code>?back=https%3A%2F%2Fsite</code>, is not concerned) until it is stable, at most
+     * {@value #MAX_URL_DECODING_PASSES} passes, and tells whether any decoded stage would not be accepted as a relative URL. The decoded value is only
+     * used for this check: it is never returned nor logged. A '+' is kept as is (it is not a space in a path).
+     *
+     * @param strUrl
+     *            the relative URL, without control character nor backslash
+     * @return true if a decoded stage of the path starts with a white space or with '//', contains a control character or a backslash, or has a scheme;
+     *         or if the path has an invalid percent sequence or is still encoded after {@value #MAX_URL_DECODING_PASSES} passes
+     */
+    private static boolean isDecodedPathUnsafe( String strUrl )
+    {
+        int nEndOfPath = StringUtils.indexOfAny( strUrl, URL_PATH_END_DELIMITERS );
+        String strCurrent = ( nEndOfPath < 0 ) ? strUrl : strUrl.substring( 0, nEndOfPath );
+
+        for ( int nPass = 0; nPass <= MAX_URL_DECODING_PASSES; nPass++ )
+        {
+            if ( strCurrent.indexOf( CHAR_PERCENT ) < 0 )
+            {
+                return false;
+            }
+
+            String strDecoded;
+
+            try
+            {
+                strDecoded = URLDecoder.decode( strCurrent.replace( "+", "%2B" ), StandardCharsets.UTF_8.name( ) );
+            }
+            catch( IllegalArgumentException | UnsupportedEncodingException e )
+            {
+                return true; // invalid percent sequence (%zz, trailing %): refused
+            }
+
+            if ( strDecoded.equals( strCurrent ) )
+            {
+                return false;
+            }
+            if ( nPass == MAX_URL_DECODING_PASSES )
+            {
+                return true; // still encoded after the allowed passes
+            }
+            if ( strDecoded.isEmpty( ) || containsRedirectForbiddenCharacter( strDecoded ) || !isRelativeRedirectUrl( strDecoded ) )
+            {
+                return true;
+            }
+            strCurrent = strDecoded;
+        }
+
+        return true;
     }
 
     /**

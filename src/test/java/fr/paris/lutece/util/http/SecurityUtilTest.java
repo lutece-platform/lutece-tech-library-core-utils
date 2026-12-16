@@ -37,6 +37,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Appender;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Test;
 
 import fr.paris.lutece.test.mocks.MockHttpServletRequest;
@@ -215,8 +224,7 @@ public class SecurityUtilTest
     }
 
     /**
-     * LUT-36139: internal URLs used by Lutece and its plugins stay accepted. Percent-encoded sequences are not decoded: a browser resolves them as a path
-     * on the same host.
+     * LUT-36139: internal URLs used by Lutece and its plugins stay accepted.
      */
     @Test
     public void testIsInternalRedirectUrlSafeAcceptsInternalUrls( )
@@ -229,8 +237,6 @@ public class SecurityUtilTest
                 "jsp/admin/plugins/workflow/Comment.jsp?return_url=jsp%2Fadmin", "/lutece/servlet/plugins/oauth2/callback", "jsp/site/Portal.jsp?page=x ",
                 "jsp/site/Portal.jsp?page=a%20b", "jsp/site/Portal.jsp?page=search&query=a%0Ab%5Cc%2F%2Fd",
                 "jsp/site/Portal.jsp?page=x&back=http%3A%2F%2Fwww.lutece.com", "Portal.jsp?page=%C3%A9t%C3%A9",
-                // not decoded: relative paths on the same host
-                "%2F%2Fevil.example", "/%2F/evil.example", "%5C%5Cevil.example", "/%09/evil.example", "HTTPS%3Aevil.example",
                 // absolute URLs of the application
                 "http://p30.example/lutece/", "http://p30.example/lutece", "http://p30.example/lutece/jsp/site/Portal.jsp?page=x",
                 "HTTP://P30.EXAMPLE/lutece/jsp/site/Portal.jsp", "http://p30.example:80/lutece/jsp/admin/AdminMenu.jsp",
@@ -268,6 +274,86 @@ public class SecurityUtilTest
         {
             assertFalse( SecurityUtil.isInternalRedirectUrlSafe( strUrl, request, strPatterns ), "should be refused: " + strUrl );
         }
+    }
+
+    /**
+     * LUT-36139: defense in depth for the callers that decode the URL after the check. A relative URL whose path, percent-decoded until it is stable (at
+     * most 3 passes), is not a relative URL on the same host is refused (LUT-32692: %5C%2F%5C%2Fredirect.ywh.at), as an invalid percent sequence. A URL
+     * nested in the query string is not decoded and stays accepted.
+     */
+    @Test
+    public void testIsInternalRedirectUrlSafeDecodedPath( )
+    {
+        MockHttpServletRequest request = getSiteRequest( );
+        String [ ] unsafeUrls = {
+                // LUT-32692
+                "%5C%2F%5C%2Fredirect.ywh.at%2Fjspaa%2Fsite%2FPortal.jsp", "%255C%252F%255C%252Fredirect.ywh.at", "%2F%2Fanothersite.com",
+                "HtTpS%3A%2F%2Fanothersite.com",
+                // decoded path
+                "%2F%2Fevil.example", "%2f%2fevil.example", "/%2F/evil.example", "/%2fevil.example", "%5C%5Cevil.example", "/%5Cevil.example",
+                "/%09/evil.example", "/%0A/evil.example", "jsp/%0D%0ASet-Cookie:a=b/x.jsp", "%20//evil.example", "HTTPS%3Aevil.example",
+                "https%3A//evil.example", "javascript%3Aalert(1)", "%6Aavascript%3Aalert(1)",
+                // multiple encoding: refused at each pass, still encoded after 3 passes
+                "%252F%252Fevil.example", "%25252F%25252Fevil.example", "%2525252F%2525252Fevil.example", "%25252525252Fx.jsp",
+                // invalid percent sequences: refused, never an error
+                "%zz", "jsp/site/%zz/Portal.jsp", "Portal.jsp%", "Portal.jsp%2", "/lutece/%G0/x.jsp", "%2525"
+        };
+
+        for ( String strUrl : unsafeUrls )
+        {
+            assertFalse( SecurityUtil.isInternalRedirectUrlSafe( strUrl, request ), "should be refused: " + strUrl );
+        }
+
+        String [ ] safeUrls = {
+                "/jsp/site/Portal.jsp?back=https%3A%2F%2Fsite", "/lutece/jsp/site/Portal.jsp?page=x&back=https%3A%2F%2Fsite%2Fjsp%2Fsite%2FPortal.jsp",
+                "jsp/site/Portal.jsp?page=x#%2F%2Fevil", "jsp/site/Portal.jsp?q=%zz", "jsp/site/Portal.jsp?q=100%", "jsp/site/a+b/Portal.jsp",
+                "+jsp/Portal.jsp", "jsp/site/caf%C3%A9.jsp", "jsp/site/a%20b.jsp", "jsp/site/a%2Fb.jsp", "%2541.jsp"
+        };
+
+        for ( String strUrl : safeUrls )
+        {
+            assertTrue( SecurityUtil.isInternalRedirectUrlSafe( strUrl, request ), "should be accepted: " + strUrl );
+        }
+    }
+
+    /**
+     * LUT-36139: the decoded value is only used for the check: the warning logs the original value (protected against log forging), never the decoded one
+     * (URLDecoder turns '+' into a space).
+     */
+    @Test
+    public void testIsInternalRedirectUrlSafeLogsTheOriginalValue( )
+    {
+        MockHttpServletRequest request = getSiteRequest( );
+        String strUrl = "%2F%2F+evil.example";
+        List<String> listMessages = new CopyOnWriteArrayList<>( );
+        org.apache.logging.log4j.core.Logger logger = (org.apache.logging.log4j.core.Logger) LogManager.getLogger( "lutece.security.http" );
+        Appender appender = new AbstractAppender( "LUT-36139", null, null, true, Property.EMPTY_ARRAY )
+        {
+            @Override
+            public void append( LogEvent event )
+            {
+                listMessages.add( event.getMessage( ).getFormattedMessage( ) );
+            }
+        };
+        Level previousLevel = logger.getLevel( );
+        appender.start( );
+        logger.addAppender( appender );
+        logger.setLevel( Level.WARN );
+
+        try
+        {
+            assertFalse( SecurityUtil.isInternalRedirectUrlSafe( strUrl, request ) );
+        }
+        finally
+        {
+            logger.removeAppender( appender );
+            logger.setLevel( previousLevel );
+            appender.stop( );
+        }
+
+        assertTrue( listMessages.stream( ).anyMatch( strMessage -> strMessage.contains( strUrl ) ), "the original value is logged" );
+        assertFalse( listMessages.stream( ).anyMatch( strMessage -> strMessage.contains( "// evil" ) || strMessage.contains( "//+evil" ) ),
+                "the decoded value is never logged" );
     }
 
     /**
