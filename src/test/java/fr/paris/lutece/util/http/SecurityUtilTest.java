@@ -157,6 +157,74 @@ public class SecurityUtilTest
     }
 
     /**
+     * Request of a site served at http://p30.example/lutece/
+     *
+     * @return the request
+     */
+    private static MockHttpServletRequest getSiteRequest( )
+    {
+        MockHttpServletRequest request = new MockHttpServletRequest( );
+        request.setServerName( "p30.example" );
+        request.setContextPath( "/lutece" );
+
+        return request;
+    }
+
+    /**
+     * LUT-36139: values a browser reads as an external URL must never be accepted as internal redirect URLs (upper-case schemes, backslashes, control
+     * characters, percent-encoded separators, leading spaces).
+     */
+    @Test
+    public void testIsInternalRedirectUrlSafeRefusesExternalUrls( )
+    {
+        MockHttpServletRequest request = getSiteRequest( );
+        String [ ] unsafeUrls = {
+                "HTTPS:evil.example", "Https:/evil.example", "HTTPS://evil.example", "hTtP://evil.example", "http:evil.example", "https:evil.example",
+                "JAVASCRIPT:alert(1)", "JavaScript:alert(1)", "javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "VBScript:x",
+                "mailto:someone@evil.example", "evil:payload",
+                "\\/evil.example", "\\\\evil.example", "/\\evil.example", "/\\\\evil.example", "\\evil.example",
+                "/\t/evil.example", "\t//evil.example", "/\n/evil.example", "/\r/evil.example", "java\tscript:alert(1)", "/\u0000/evil.example",
+                "/\u007f/evil.example", "/\u0085/evil.example",
+                " //evil.example", "  HTTPS:evil.example", " \\\\evil.example", "//evil.example", "///evil.example", "//evil.example/lutece/",
+                "%2F%2Fevil.example", "%2f%2fevil.example", "/%2F/evil.example", "/%2fevil.example", "%5C%5Cevil.example", "/%5Cevil.example",
+                "/%09/evil.example", "%252F%252Fevil.example", "%25252F%25252F%25252F%25252Fevil.example", "/%0A/evil.example", "HTTPS%3A//evil.example", "https%3Aevil.example",
+                "http://evil.example", "https://evil.example/lutece/jsp/site/Portal.jsp", "http://p30.example.evil.example/lutece/",
+                "http://p30.example@evil.example/lutece/", "http://p30.example/lutece@evil.example", "http://p30.example/lutece",
+                "http://p30.example/lutece/\\@evil.example"
+        };
+
+        for ( String strUrl : unsafeUrls )
+        {
+            assertFalse( SecurityUtil.isInternalRedirectUrlSafe( strUrl, request ), "should be refused: " + strUrl );
+            assertFalse( SecurityUtil.isInternalRedirectUrlSafe( strUrl, request, "http://**.lutece.com/**" ), "should be refused: " + strUrl );
+        }
+    }
+
+    /**
+     * LUT-36139: internal URLs used by Lutece and its plugins stay accepted.
+     */
+    @Test
+    public void testIsInternalRedirectUrlSafeAcceptsInternalUrls( )
+    {
+        MockHttpServletRequest request = getSiteRequest( );
+        String [ ] safeUrls = {
+                "jsp/site/Portal.jsp?page=x", "jsp/site/Portal.jsp?page=appointment&view=getMyAppointments", "/lutece/jsp/site/Portal.jsp?page=x",
+                "/lutece/jsp/admin/AdminMenu.jsp", "Portal.jsp", "Another.jsp", "../jsp/site/Portal.jsp", "./Portal.jsp", "?page=x", "#anchor",
+                "jsp/site/Portal.jsp?page=x&time=12:30", "jsp/site/Portal.jsp?page=x#a:b", "jsp/admin/plugins/workflow/Comment.jsp?return_url=jsp%2Fadmin",
+                "/lutece/servlet/plugins/oauth2/callback", "http://p30.example/lutece/", "http://p30.example/lutece/jsp/site/Portal.jsp?page=x",
+                " jsp/site/Portal.jsp?page=x", "jsp/site/Portal.jsp?page=x ", "jsp/site/Portal.jsp?page=a%20b",
+                "jsp/site/Portal.jsp?page=search&query=a%0Ab%5Cc%2F%2Fd", "jsp/site/Portal.jsp?page=x&back=http%3A%2F%2Fwww.lutece.com", "Portal.jsp?page=%C3%A9t%C3%A9"
+        };
+
+        for ( String strUrl : safeUrls )
+        {
+            assertTrue( SecurityUtil.isInternalRedirectUrlSafe( strUrl, request ), "should be accepted: " + strUrl );
+        }
+        assertTrue( SecurityUtil.isInternalRedirectUrlSafe( "https://www.lutece.com/site/", request, "https://**.lutece.com/**" ) );
+        assertFalse( SecurityUtil.isInternalRedirectUrlSafe( "HTTPS:www.lutece.com", request, "https://**.lutece.com/**" ) );
+    }
+
+    /**
      * Test that logForgingProtect neutralizes a lone carriage return and other control characters, which could
      * otherwise forge or rewrite a log line.
      */
