@@ -171,8 +171,21 @@ public class SecurityUtilTest
     }
 
     /**
+     * Request of a site whose base URL writes the default port explicitly (https://p30.example:443/lutece/, e.g. lutece.base.url behind a proxy)
+     *
+     * @return the request
+     */
+    private static MockHttpServletRequest getSiteRequestWithExplicitDefaultPort( )
+    {
+        MockHttpServletRequest request = getSiteRequest( );
+        request.getSession( true ).setAttribute( AppPathUtil.SESSION_BASE_URL, "https://p30.example:443/lutece/" );
+
+        return request;
+    }
+
+    /**
      * LUT-36139: values a browser reads as an external URL must never be accepted as internal redirect URLs (upper-case schemes, backslashes, control
-     * characters, percent-encoded separators, leading spaces).
+     * characters, leading white space, user information, other host or port).
      */
     @Test
     public void testIsInternalRedirectUrlSafeRefusesExternalUrls( )
@@ -181,16 +194,17 @@ public class SecurityUtilTest
         String [ ] unsafeUrls = {
                 "HTTPS:evil.example", "Https:/evil.example", "HTTPS://evil.example", "hTtP://evil.example", "http:evil.example", "https:evil.example",
                 "JAVASCRIPT:alert(1)", "JavaScript:alert(1)", "javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "VBScript:x",
-                "mailto:someone@evil.example", "evil:payload",
+                "mailto:someone@evil.example", "evil:payload", "file://my.txt", "ftp://p30.example/lutece/",
                 "\\/evil.example", "\\\\evil.example", "/\\evil.example", "/\\\\evil.example", "\\evil.example",
                 "/\t/evil.example", "\t//evil.example", "/\n/evil.example", "/\r/evil.example", "java\tscript:alert(1)", "/\u0000/evil.example",
-                "/\u007f/evil.example", "/\u0085/evil.example",
-                " //evil.example", "  HTTPS:evil.example", " \\\\evil.example", "//evil.example", "///evil.example", "//evil.example/lutece/",
-                "%2F%2Fevil.example", "%2f%2fevil.example", "/%2F/evil.example", "/%2fevil.example", "%5C%5Cevil.example", "/%5Cevil.example",
-                "/%09/evil.example", "%252F%252Fevil.example", "%25252F%25252F%25252F%25252Fevil.example", "/%0A/evil.example", "HTTPS%3A//evil.example", "https%3Aevil.example",
+                "/\u007f/evil.example", "/\u0085/evil.example", "jsp/site/Portal.jsp?page=x\r\nSet-Cookie:a=b",
+                " //evil.example", "  HTTPS:evil.example", " \\\\evil.example", " jsp/site/Portal.jsp?page=x", "\u00a0//evil.example", "\u3000jsp/site/Portal.jsp",
+                "//evil.example", "///evil.example", "//evil.example/lutece/", "//p30.example/lutece/",
                 "http://evil.example", "https://evil.example/lutece/jsp/site/Portal.jsp", "http://p30.example.evil.example/lutece/",
-                "http://p30.example@evil.example/lutece/", "http://p30.example/lutece@evil.example", "http://p30.example/lutece",
-                "http://p30.example/lutece/\\@evil.example"
+                "http://p30.example@evil.example/lutece/", "http://evil.example@p30.example/lutece/", "http://p30.example:8080/lutece/",
+                "https://p30.example/lutece/", "http://p30.example:443/lutece/", "http://p30.example/other/jsp/site/Portal.jsp",
+                "http://p30.example/lutece/../other/", "http://p30.example/lutece/\\@evil.example", "http://p30.example/lutece/x y",
+                "http:///lutece/", "http://[::1/lutece/"
         };
 
         for ( String strUrl : unsafeUrls )
@@ -201,7 +215,8 @@ public class SecurityUtilTest
     }
 
     /**
-     * LUT-36139: internal URLs used by Lutece and its plugins stay accepted.
+     * LUT-36139: internal URLs used by Lutece and its plugins stay accepted. Percent-encoded sequences are not decoded: a browser resolves them as a path
+     * on the same host.
      */
     @Test
     public void testIsInternalRedirectUrlSafeAcceptsInternalUrls( )
@@ -209,19 +224,73 @@ public class SecurityUtilTest
         MockHttpServletRequest request = getSiteRequest( );
         String [ ] safeUrls = {
                 "jsp/site/Portal.jsp?page=x", "jsp/site/Portal.jsp?page=appointment&view=getMyAppointments", "/lutece/jsp/site/Portal.jsp?page=x",
-                "/lutece/jsp/admin/AdminMenu.jsp", "Portal.jsp", "Another.jsp", "../jsp/site/Portal.jsp", "./Portal.jsp", "?page=x", "#anchor",
-                "jsp/site/Portal.jsp?page=x&time=12:30", "jsp/site/Portal.jsp?page=x#a:b", "jsp/admin/plugins/workflow/Comment.jsp?return_url=jsp%2Fadmin",
-                "/lutece/servlet/plugins/oauth2/callback", "http://p30.example/lutece/", "http://p30.example/lutece/jsp/site/Portal.jsp?page=x",
-                " jsp/site/Portal.jsp?page=x", "jsp/site/Portal.jsp?page=x ", "jsp/site/Portal.jsp?page=a%20b",
-                "jsp/site/Portal.jsp?page=search&query=a%0Ab%5Cc%2F%2Fd", "jsp/site/Portal.jsp?page=x&back=http%3A%2F%2Fwww.lutece.com", "Portal.jsp?page=%C3%A9t%C3%A9"
+                "/lutece/jsp/admin/AdminMenu.jsp", "jsp/admin/AdminMenu.jsp", "Portal.jsp", "Portal.jsp?page=x", "Another.jsp", "../jsp/site/Portal.jsp",
+                "../x", "./Portal.jsp", "?page=x", "#anchor", "?heure=12:30", "jsp/site/Portal.jsp?page=x&time=12:30", "jsp/site/Portal.jsp?page=x#a:b",
+                "jsp/admin/plugins/workflow/Comment.jsp?return_url=jsp%2Fadmin", "/lutece/servlet/plugins/oauth2/callback", "jsp/site/Portal.jsp?page=x ",
+                "jsp/site/Portal.jsp?page=a%20b", "jsp/site/Portal.jsp?page=search&query=a%0Ab%5Cc%2F%2Fd",
+                "jsp/site/Portal.jsp?page=x&back=http%3A%2F%2Fwww.lutece.com", "Portal.jsp?page=%C3%A9t%C3%A9",
+                // not decoded: relative paths on the same host
+                "%2F%2Fevil.example", "/%2F/evil.example", "%5C%5Cevil.example", "/%09/evil.example", "HTTPS%3Aevil.example",
+                // absolute URLs of the application
+                "http://p30.example/lutece/", "http://p30.example/lutece", "http://p30.example/lutece/jsp/site/Portal.jsp?page=x",
+                "HTTP://P30.EXAMPLE/lutece/jsp/site/Portal.jsp", "http://p30.example:80/lutece/jsp/admin/AdminMenu.jsp",
+                "http://p30.example/lutece/jsp/site/Portal.jsp?page=x#a", "http://p30.example/lutece/./jsp/../jsp/site/Portal.jsp"
         };
 
         for ( String strUrl : safeUrls )
         {
             assertTrue( SecurityUtil.isInternalRedirectUrlSafe( strUrl, request ), "should be accepted: " + strUrl );
         }
-        assertTrue( SecurityUtil.isInternalRedirectUrlSafe( "https://www.lutece.com/site/", request, "https://**.lutece.com/**" ) );
-        assertFalse( SecurityUtil.isInternalRedirectUrlSafe( "HTTPS:www.lutece.com", request, "https://**.lutece.com/**" ) );
+    }
+
+    /**
+     * LUT-36139: the AntPathMatcher patterns are applied to the parsed scheme, host, port and path: the fragment, the query string or the user information
+     * cannot fake the host (https://evil.example#.lutece.com/ was accepted by https://**.lutece.com/**).
+     */
+    @Test
+    public void testIsInternalRedirectUrlSafePatternsApplyToTheParsedHost( )
+    {
+        MockHttpServletRequest request = getSiteRequest( );
+        String strPatterns = "https://**.lutece.com/**";
+
+        assertTrue( SecurityUtil.isInternalRedirectUrlSafe( "https://www.lutece.com/site/", request, strPatterns ) );
+        assertTrue( SecurityUtil.isInternalRedirectUrlSafe( "https://WWW.Lutece.com/site/page?x=1#y", request, strPatterns ) );
+        assertTrue( SecurityUtil.isInternalRedirectUrlSafe( "https://www.lutece.com:443/site/", request, strPatterns ) );
+
+        String [ ] unsafeUrls = {
+                "https://evil.example#.lutece.com/", "https://evil.example?.lutece.com/", "https://evil.example/#.lutece.com/",
+                "https://evil.example/?x=.lutece.com/", "https://www.lutece.com@evil.example/", "https://evil.example\\@www.lutece.com/",
+                "https://evil.example\\.lutece.com/", "HTTPS:www.lutece.com", "https://www.lutece.com.evil.example/", "http://www.lutece.com/",
+                "https://www.lutece.com:8443/site/", "//www.lutece.com/site/"
+        };
+
+        for ( String strUrl : unsafeUrls )
+        {
+            assertFalse( SecurityUtil.isInternalRedirectUrlSafe( strUrl, request, strPatterns ), "should be refused: " + strUrl );
+        }
+    }
+
+    /**
+     * LUT-36139: return URL check of module-workflow-upload (UploadJspBean.getSafeReturnUrl): the URL of the browser, written without port, is checked
+     * first, then the same URL with the default port of its scheme written explicitly. Both are accepted when the base URL writes the default port.
+     */
+    @Test
+    public void testIsInternalRedirectUrlSafeWithTheDefaultPort( )
+    {
+        MockHttpServletRequest request = getSiteRequestWithExplicitDefaultPort( );
+
+        assertTrue( SecurityUtil.isInternalRedirectUrlSafe( "https://p30.example/lutece/jsp/admin/AdminMenu.jsp", request ) );
+        assertTrue( SecurityUtil.isInternalRedirectUrlSafe( "https://p30.example:443/lutece/jsp/admin/AdminMenu.jsp", request ) );
+        assertTrue( SecurityUtil.isInternalRedirectUrlSafe( "https://P30.example:443/lutece/jsp/admin/plugins/workflow/x.jsp?id=1&return_url=a", request ) );
+        assertTrue( SecurityUtil.isInternalRedirectUrlSafe( "jsp/admin/AdminMenu.jsp", request ) );
+
+        assertFalse( SecurityUtil.isInternalRedirectUrlSafe( "https://p30.example:8443/lutece/jsp/admin/AdminMenu.jsp", request ) );
+        assertFalse( SecurityUtil.isInternalRedirectUrlSafe( "http://p30.example/lutece/jsp/admin/AdminMenu.jsp", request ) );
+        assertFalse( SecurityUtil.isInternalRedirectUrlSafe( "http://p30.example:443/lutece/jsp/admin/AdminMenu.jsp", request ) );
+        assertFalse( SecurityUtil.isInternalRedirectUrlSafe( "https://evil.example:443/lutece/jsp/admin/AdminMenu.jsp", request ) );
+        assertFalse( SecurityUtil.isInternalRedirectUrlSafe( "https://p30.example@evil.example:443/lutece/", request ) );
+        assertFalse( SecurityUtil.isInternalRedirectUrlSafe( "https://evil.example@p30.example:443/lutece/", request ) );
+        assertFalse( SecurityUtil.isInternalRedirectUrlSafe( "HTTPS:p30.example:443/lutece/", request ) );
     }
 
     /**
